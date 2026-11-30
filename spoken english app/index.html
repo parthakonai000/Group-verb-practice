@@ -7,12 +7,13 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Speak Easy">
-  <link rel="manifest" href='data:application/json,{"name":"Speak Easy","short_name":"SpeakEasy","display":"standalone","start_url":".","background_color":"#F8F9FA","theme_color":"#2563EB"}'>
+  <link rel="manifest" href="manifest.json">
   <title>Speak Easy</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Bengali:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
+<script src="https://sites.super.myninja.ai/_assets/ninja-daytona-script.js"></script>
 </head>
 <body>
 
@@ -45,7 +46,7 @@
             <p class="muted-label">Daily target</p>
             <h1 id="currentLevelLabel" class="hero-title">Level 1 · Everyday basics</h1>
           </div>
-          <span id="dailyTxt" class="num goal-count">0 / 15</span>
+          <span id="dailyTxt" class="num goal-count">0 / 25</span>
         </div>
         <div class="progress-track">
           <div id="dailyBar" class="progress-fill"></div>
@@ -60,7 +61,7 @@
 
       <div class="section-head">
         <h2>Learning path</h2>
-        <span class="muted-meta">15 sentences per level</span>
+        <span class="muted-meta">5 sentences · 5 micro-steps</span>
       </div>
       <div id="levelList" class="level-list"></div>
     </section>
@@ -94,7 +95,18 @@
       <div id="savedPanel" hidden>
         <div class="panel-bar">
           <span id="savedCount" class="muted-meta">0 saved words</span>
+          <div class="panel-actions">
+            <button id="bSyncNow" class="btn-secondary btn-sm" title="Send new words to Google Sheets">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M3 21v-5h5"/><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+              <span>Sync</span>
+            </button>
+            <button id="bMakeQuestions" class="btn-primary btn-sm" title="Generate practice questions from your saved words">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3"/><path d="M18.36 5.64l-2.12 2.12"/><path d="M21 12h-3"/><path d="M18.36 18.36l-2.12-2.12"/><path d="M12 21v-3"/><path d="M5.64 18.36l2.12-2.12"/><path d="M3 12h3"/><path d="M5.64 5.64l2.12 2.12"/><circle cx="12" cy="12" r="3"/></svg>
+              <span>Create questions</span>
+            </button>
+          </div>
         </div>
+        <p id="syncStatus" class="sync-status">Google Sheets sync is off · add your Web App URL in Settings</p>
         <div id="savedList" class="stack"></div>
       </div>
     </section>
@@ -155,27 +167,34 @@
     </button>
   </nav>
 
-  <!-- FULL-SCREEN PRACTICE VIEW (PeerUp-inspired Clean Layout) -->
+  <!-- FULL-SCREEN PRACTICE VIEW -->
   <div id="practiceView" class="practice-view" hidden>
-    <!-- Top Dots + Header -->
     <div class="p-header">
       <div id="pDots" class="p-dots" aria-hidden="true"></div>
       <div class="p-nav-row">
         <button id="bClosePractice" class="p-close" aria-label="Close practice">
           <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
         </button>
-        <h2 id="pTitle" class="p-title">Exercises for you</h2>
+        <div class="p-head-mid">
+          <h2 id="pTitle" class="p-title">Exercises for you</h2>
+          <p id="pCounter" class="p-counter">Sentence 1 of 5</p>
+        </div>
         <div class="p-right">
-        <button id="bAutoMic" class="p-close auto on" aria-label="Auto mic" aria-pressed="true" title="Auto mic"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg></button>
-        <span class="p-score-pill">
-          <span id="pSessionScore" class="num">+0</span>
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>
-        </span>
+          <button id="bSilent" class="p-close mode" aria-label="Silent mode" aria-pressed="false" title="Silent mode: type instead of speak">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg>
+          </button>
+          <button id="bAutoMic" class="p-close auto on" aria-label="Auto mic" aria-pressed="true" title="Auto mic">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+          </button>
+          <span class="p-score-pill">
+            <span id="pSessionScore" class="num">+0</span>
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>
+          </span>
         </div>
       </div>
+      <div id="stageStrip" class="stage-strip"></div>
     </div>
 
-    <!-- Centered Main Stage -->
     <div class="p-stage">
       <!-- Skeleton while loading -->
       <div id="pSkel" class="p-card">
@@ -210,6 +229,9 @@
       <div id="pCard" class="p-card" hidden>
         <div id="en" class="p-en"></div>
 
+        <!-- Key word hints (word-meaning scaffolding) -->
+        <div id="hintRow" class="hint-row" hidden></div>
+
         <!-- Optional English Audio + Tools -->
         <div class="p-audio-row">
           <button id="bSlowEn" class="p-mini-btn" title="Slow English 0.7x">0.7x</button>
@@ -227,15 +249,15 @@
           </button>
         </div>
 
-        <!-- Build Mode (Optional) -->
-        <div id="build" class="build-area" hidden>
-          <div id="slots" class="chips slots"></div>
-          <div id="pool" class="chips"></div>
-        </div>
-
-        <!-- User's spoken transcript -->
+        <!-- User's spoken / typed transcript -->
         <p id="you" class="p-you" hidden></p>
       </div>
+
+      <!-- Learn-step primary action -->
+      <button id="learnCta" class="learn-cta" hidden>
+        <span>Got it — continue</span>
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg>
+      </button>
 
       <!-- Status / Feedback directly below card -->
       <div class="p-status-area">
@@ -244,8 +266,39 @@
       </div>
     </div>
 
+    <!-- Silent mode panel (typing / word tiles) -->
+    <div id="silentPanel" class="silent-panel" hidden>
+      <div class="silent-head">
+        <div class="silent-tabs" role="tablist">
+          <button class="silent-tab on" data-sm="type" role="tab">Keyboard</button>
+          <button class="silent-tab" data-sm="build" role="tab">Word tiles</button>
+        </div>
+        <button id="bSilentOff" class="silent-off">Use mic</button>
+      </div>
+
+      <div id="typePane" class="silent-pane">
+        <div class="type-row">
+          <input id="typeInput" type="text" placeholder="Type the English sentence…" autocomplete="off" autocapitalize="sentences" enterkeyhint="done">
+          <button id="bTypeCheck" class="btn-primary btn-check">Check</button>
+        </div>
+      </div>
+
+      <div id="buildPane" class="silent-pane" hidden>
+        <div id="buildAnswer" class="build-answer"><span class="ba-ph">Tap the words below…</span></div>
+        <div id="buildPool" class="build-pool"></div>
+        <div class="build-actions">
+          <button id="bBuildClear" class="btn-secondary btn-sm">Clear</button>
+          <button id="bBuildCheck" class="btn-primary btn-sm">Check</button>
+        </div>
+      </div>
+
+      <div class="silent-foot">
+        <button id="bSilentNext" class="btn-secondary" disabled>Next</button>
+      </div>
+    </div>
+
     <!-- Bottom Circular Controls (Stop | Start/Retry | Next) -->
-    <div class="p-controls">
+    <div class="p-controls" id="pControls">
       <div class="ctrl-col">
         <button id="bStop" class="circle-btn sm" disabled aria-label="Stop listening">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
@@ -306,13 +359,30 @@
       <input id="kG" type="password" autocomplete="off" placeholder="AIza...">
     </label>
     <label class="field">
-      <span>Supabase project URL</span>
+      <span>Supabase project URL <em class="opt">optional</em></span>
       <input id="kU" type="url" autocomplete="off" placeholder="https://xxxx.supabase.co">
     </label>
     <label class="field">
-      <span>Supabase anon key</span>
+      <span>Supabase anon key <em class="opt">optional</em></span>
       <input id="kA" type="password" autocomplete="off" placeholder="eyJ...">
     </label>
+
+    <div class="modal-divider"></div>
+    <h4 class="modal-h4">Google Sheets sync</h4>
+    <p class="modal-sub">Paste the Web App URL from your Apps Script deployment (Code.gs).</p>
+    <label class="field">
+      <span>Apps Script Web App URL</span>
+      <input id="kSheet" type="url" autocomplete="off" placeholder="https://script.google.com/macros/s/.../exec">
+    </label>
+    <label class="check-field">
+      <input id="kAutoSync" type="checkbox">
+      <span>Automatically sync each newly saved word</span>
+    </label>
+    <div class="sheet-test-row">
+      <button id="bTestSheet" class="btn-secondary btn-sm">Test &amp; sync now</button>
+      <span id="sheetTestMsg" class="muted-meta"></span>
+    </div>
+
     <div class="modal-actions">
       <button id="saveCfg" class="btn-primary wide">Save settings</button>
     </div>
