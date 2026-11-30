@@ -1,5 +1,14 @@
 'use strict';
 
+/* =====================================================================
+   SPEAK EASY — Spoken English trainer
+   ---------------------------------------------------------------------
+   1. Progressive 5-step scaffolding  (Learn → Hints → Light → Heavy → Recall)
+   2. Silent mode: keyboard typing + Duolingo-style word tiles
+   3. Google Sheets vocabulary sync (Apps Script Web App)
+   4. "Create questions" from saved vocabulary
+   ===================================================================== */
+
 /* ===== Helpers ===== */
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
@@ -10,13 +19,13 @@ const today = () => day(Date.now());
 const yest = () => day(Date.now() - 864e5);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const shuf = a => a.map(x => [Math.random(), x]).sort((a, b) => a[0] - b[0]).map(x => x[1]);
-const norm = t => t.toLowerCase().replace(/[^a-z0-9' ]/g, ' ').split(/\s+/).filter(Boolean);
+const norm = t => String(t || '').toLowerCase().replace(/[^a-z0-9' ]/g, ' ').split(/\s+/).filter(Boolean);
 const clean = w => norm(w)[0] || '';
 
 const LV = ['Beginner', 'Elementary', 'Intermediate'];
-const UNIQUE_PER_LEVEL = 5;          // প্রতি লেভেলে ৫টি ইউনিক বাক্য
-const LEVEL_SIZE = UNIQUE_PER_LEVEL * 3; // ৫টি বাক্য × ৩ ধাপ = ১৫ টার্ন
-const BN_SPEED = 1;                  // Bengali voice speed: 1 = normal, 0.8 = slower, 1.2 = faster
+const UNIQUE_PER_LEVEL = 5;              // 5 sentences per session
+const LEVEL_SIZE = UNIQUE_PER_LEVEL * 5; // 5 sentences × 5 micro-steps = 25 turns
+const BN_SPEED = 1;                      // Bengali voice speed
 
 const LEVELS = [
   { num: 1, title: 'Everyday basics', topic: 'Self-Introduction', level: 'Beginner' },
@@ -35,6 +44,25 @@ const TEST = [
   { en: 'Although it was raining, we decided to go outside.', bn: 'বৃষ্টি হচ্ছিল, তবুও আমরা বাইরে যাওয়ার সিদ্ধান্ত নিলাম।' }
 ];
 
+/* Stage definitions ---------------------------------------------------- */
+const STAGES_NORMAL = [
+  { key: 'learn',  label: 'Learn',  short: 'Learn'  },
+  { key: 'hint',   label: 'Hints',  short: 'Hints'  },
+  { key: 'light',  label: 'Light',  short: 'Light'  },
+  { key: 'heavy',  label: 'Heavy',  short: 'Heavy'  },
+  { key: 'recall', label: 'Recall', short: 'Recall' }
+];
+const STAGES_OPEN = [
+  { key: 'learn',  label: 'Learn',    short: 'Learn'    },
+  { key: 'hint',   label: 'Example',  short: 'Example'  },
+  { key: 'recall', label: 'Produce',  short: 'Produce'  }
+];
+
+const STOP = new Set(('the a an is am are was were be been being to of in on at for with and or but i you he she it we they ' +
+  'my your his her their our this that these those do does did have has had will would can could should shall may might must ' +
+  'not no so if when from by as me him them us there here very just also about into up out than then too only own same ' +
+  'what which who whom whose how why where all any both each few more most other some such').split(' '));
+
 const SVG = {
   lock: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
   check: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>',
@@ -48,10 +76,34 @@ const SVG = {
   eyeOff: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>'
 };
 
+/* ===== Built-in library (offline fallback) ===== */
+const SEED = [
+  { en: 'My name is Rahim and I am a student.', bn: 'আমার নাম রহিম এবং আমি একজন ছাত্র।', hidden: ['student'], topic: 'Self-Introduction', level: 'Beginner', words: [{ w: 'student', bn: 'ছাত্র', pr: 'স্টুডেন্ট' }, { w: 'name', bn: 'নাম', pr: 'নেম' }] },
+  { en: 'I live in Dhaka with my family.', bn: 'আমি আমার পরিবারের সাথে ঢাকায় থাকি।', hidden: ['family'], topic: 'Self-Introduction', level: 'Beginner', words: [{ w: 'family', bn: 'পরিবার', pr: 'ফ্যামিলি' }, { w: 'live', bn: 'বাস করা', pr: 'লিভ' }] },
+  { en: 'I want to improve my English speaking skills.', bn: 'আমি আমার ইংরেজি বলার দক্ষতা উন্নত করতে চাই।', hidden: ['improve', 'skills'], topic: 'Self-Introduction', level: 'Beginner', words: [{ w: 'improve', bn: 'উন্নত করা', pr: 'ইমপ্রুভ' }, { w: 'skills', bn: 'দক্ষতা', pr: 'স্কিলস' }] },
+  { en: 'Nice to meet you, how are you doing?', bn: 'আপনার সাথে দেখা হয়ে ভালো লাগল, আপনি কেমন আছেন?', hidden: ['meet'], topic: 'Self-Introduction', level: 'Beginner', words: [{ w: 'meet', bn: 'দেখা করা', pr: 'মিট' }, { w: 'doing', bn: 'করছেন', pr: 'ডুইং' }] },
+  { en: 'I usually study in the evening after dinner.', bn: 'আমি সাধারণত রাতের খাবারের পর সন্ধ্যায় পড়াশোনা করি।', hidden: ['usually', 'evening'], topic: 'Daily Conversations', level: 'Beginner', words: [{ w: 'usually', bn: 'সাধারণত', pr: 'ইউজুয়ালি' }, { w: 'evening', bn: 'সন্ধ্যা', pr: 'ইভনিং' }] },
+  { en: 'Can you help me with this homework?', bn: 'তুমি কি এই বাড়ির কাজে আমাকে সাহায্য করতে পারবে?', hidden: ['help', 'homework'], topic: 'Talking to Friends', level: 'Beginner', words: [{ w: 'help', bn: 'সাহায্য করা', pr: 'হেল্প' }, { w: 'homework', bn: 'বাড়ির কাজ', pr: 'হোমওয়ার্ক' }] },
+  { en: "Let's meet at the library tomorrow morning.", bn: 'চলো কাল সকালে লাইব্রেরিতে দেখা করি।', hidden: ['library', 'tomorrow'], topic: 'Talking to Friends', level: 'Beginner', words: [{ w: 'library', bn: 'গ্রন্থাগার', pr: 'লাইব্রেরি' }, { w: 'tomorrow', bn: 'আগামীকাল', pr: 'টুমরো' }] },
+  { en: 'I really enjoyed the movie last night.', bn: 'গত রাতে সিনেমাটি আমি সত্যিই উপভোগ করেছি।', hidden: ['enjoyed', 'movie'], topic: 'Talking to Friends', level: 'Beginner', words: [{ w: 'enjoyed', bn: 'উপভোগ করেছি', pr: 'এনজয়েড' }, { w: 'movie', bn: 'সিনেমা', pr: 'মুভি' }] },
+  { en: 'She is always kind and helpful to everyone.', bn: 'সে সবসময় সবার প্রতি দয়ালু এবং সহায়ক।', hidden: ['kind', 'helpful'], topic: 'Talking to Friends', level: 'Beginner', words: [{ w: 'kind', bn: 'দয়ালু', pr: 'কাইন্ড' }, { w: 'helpful', bn: 'সহায়ক', pr: 'হেল্পফুল' }] },
+  { en: 'How much does this shirt cost?', bn: 'এই শার্টটির দাম কত?', hidden: ['cost'], topic: 'Shopping', level: 'Beginner', words: [{ w: 'cost', bn: 'দাম হওয়া', pr: 'কস্ট' }, { w: 'shirt', bn: 'শার্ট', pr: 'শার্ট' }] },
+  { en: 'Could you give me a discount on this bag?', bn: 'আপনি কি এই ব্যাগে আমাকে কিছু ছাড় দিতে পারবেন?', hidden: ['discount'], topic: 'Shopping', level: 'Beginner', words: [{ w: 'discount', bn: 'ছাড়', pr: 'ডিসকাউন্ট' }, { w: 'bag', bn: 'ব্যাগ', pr: 'ব্যাগ' }] },
+  { en: 'I would like to buy two kilos of rice.', bn: 'আমি দুই কেজি চাল কিনতে চাই।', hidden: ['buy', 'kilos'], topic: 'Shopping', level: 'Beginner', words: [{ w: 'buy', bn: 'কেনা', pr: 'বাই' }, { w: 'kilos', bn: 'কেজি', pr: 'কিলোস' }] },
+  { en: 'Where is the nearest bus station?', bn: 'নিকটতম বাস স্টেশন কোথায়?', hidden: ['nearest', 'station'], topic: 'Asking Questions', level: 'Beginner', words: [{ w: 'nearest', bn: 'নিকটতম', pr: 'নিয়ারেস্ট' }, { w: 'station', bn: 'স্টেশন', pr: 'স্টেশন' }] },
+  { en: 'What time does the shop open?', bn: 'দোকানটি কখন খোলে?', hidden: ['shop', 'open'], topic: 'Asking Questions', level: 'Beginner', words: [{ w: 'shop', bn: 'দোকান', pr: 'শপ' }, { w: 'open', bn: 'খোলা', pr: 'ওপেন' }] },
+  { en: 'I am looking for a good English teacher.', bn: 'আমি একজন ভালো ইংরেজি শিক্ষক খুঁজছি।', hidden: ['looking', 'teacher'], topic: 'Self-Introduction', level: 'Beginner', words: [{ w: 'looking', bn: 'খোঁজা', pr: 'লুকিং' }, { w: 'teacher', bn: 'শিক্ষক', pr: 'টিচার' }] },
+  { en: 'We should practice speaking every single day.', bn: 'আমাদের প্রতিদিন কথা বলার অনুশীলন করা উচিত।', hidden: ['practice', 'single'], topic: 'Daily Conversations', level: 'Elementary', words: [{ w: 'practice', bn: 'অনুশীলন', pr: 'প্র্যাকটিস' }, { w: 'single', bn: 'একক', pr: 'সিঙ্গেল' }] },
+  { en: 'He told me that he would come later.', bn: 'সে আমাকে বলেছিল যে সে পরে আসবে।', hidden: ['told', 'later'], topic: 'Daily Conversations', level: 'Elementary', words: [{ w: 'told', bn: 'বলেছিল', pr: 'টোল্ড' }, { w: 'later', bn: 'পরে', pr: 'লেটার' }] },
+  { en: 'I forgot to bring my umbrella today.', bn: 'আজ আমি ছাতা আনতে ভুলে গেছি।', hidden: ['forgot', 'umbrella'], topic: 'Daily Conversations', level: 'Elementary', words: [{ w: 'forgot', bn: 'ভুলে গেছি', pr: 'ফরগট' }, { w: 'umbrella', bn: 'ছাতা', pr: 'আমব্রেলা' }] },
+  { en: 'Please speak slowly so that I can understand.', bn: 'অনুগ্রহ করে ধীরে বলুন যাতে আমি বুঝতে পারি।', hidden: ['slowly', 'understand'], topic: 'Asking Questions', level: 'Elementary', words: [{ w: 'slowly', bn: 'ধীরে', pr: 'স্লোলি' }, { w: 'understand', bn: 'বোঝা', pr: 'আন্ডারস্ট্যান্ড' }] },
+  { en: 'Although it was raining, we went to the market.', bn: 'বৃষ্টি হচ্ছিল, তবুও আমরা বাজারে গিয়েছিলাম।', hidden: ['raining', 'market'], topic: 'Daily Conversations', level: 'Intermediate', words: [{ w: 'although', bn: 'যদিও', pr: 'অলদো' }, { w: 'market', bn: 'বাজার', pr: 'মার্কেট' }] }
+];
+
 /* ===== State ===== */
 let sb = null, P = null, Q = [], i = 0;
 let mode = 'level', activeLevelNum = 1, activeTopic = null;
-let rec = null, gen = false, testRes = [], round = { ok: 0 };
+let rec = null, gen = false, testRes = [], round = { ok: 0, first: 0, total: 0 };
 let passedCurrent = false;
 let autoNextTimer = null;
 let autoMic = L.getItem('auto_mic') !== '0', micBlocked = false, manualStop = false, tries = 0, idleTries = 0;
@@ -59,6 +111,10 @@ let speakToken = 0, bnAudio = null, speakRef = null;
 let actx = null, bnSrc = null;
 const bnCache = new Map();
 let currentTipWord = null, currentNwObj = null;
+
+let silentMode = L.getItem('silent_mode') === '1';
+let silentTab = 'type';
+let buildTiles = [], buildAnswer = [];
 
 const wordCache = JSON.parse(L.getItem('wc') || '{}');
 let savedWords = JSON.parse(L.getItem('saved_words') || '[]');
@@ -77,51 +133,348 @@ function getUnlockedLevel() {
 }
 function setUnlockedLevel(n) { L.setItem('unlocked_level', String(n)); }
 
-/* ===== Progressive 3-Stage Queue Builder ===== */
-function buildProgressiveQueue(sentences) {
-  const base = sentences.slice(0, UNIQUE_PER_LEVEL);
-  const stage0 = base.map(s => ({ ...s, _stage: 0 })); // ধাপ ১: পুরো বাক্য দেখাবে
-  const stage1 = base.map(s => ({ ...s, _stage: 1 })); // ধাপ ২: মাঝের ১-২টি শব্দ লুকানো
-  const stage2 = base.map(s => ({ ...s, _stage: 2 })); // ধাপ ৩: সব লুকানো, শুধু বাংলা দেখে বলা
-  return [...stage0, ...stage1, ...stage2];
+/* =====================================================================
+   LOCAL FALLBACK CLIENT (works with no Supabase keys)
+   ===================================================================== */
+function localClient() {
+  const KEY = 'local_db_v1';
+  const persist = db => L.setItem(KEY, JSON.stringify(db));
+
+  function load() {
+    let db = null;
+    try { db = JSON.parse(L.getItem(KEY) || 'null'); } catch (e) { db = null; }
+    if (!db || !Array.isArray(db.sentences) || !db.sentences.length) {
+      db = {
+        profile: { id: 1, level: 'Beginner', score: 0, streak: 0, today_count: 0, today_date: today(), last_active: null, recent_acc: 0, round_count: 0 },
+        sentences: SEED.map((s, k) => ({ id: k + 1, ...s })),
+        mistakes: [],
+        nextId: SEED.length + 1
+      };
+      persist(db);
+    }
+    if (!db.profile) db.profile = { id: 1, level: 'Beginner', score: 0, streak: 0, today_count: 0, today_date: today(), last_active: null, recent_acc: 0, round_count: 0 };
+    if (!Array.isArray(db.mistakes)) db.mistakes = [];
+    return db;
+  }
+
+  function exec(st) {
+    const db = load();
+    if (!db[st.table]) db[st.table] = [];
+    const rows = db[st.table];
+    const match = r => st.filters.every(([c, v]) => String(r[c]) === String(v));
+
+    if (st.op === 'select') {
+      let data = rows.filter(match);
+      if (st.table === 'mistakes') {
+        data = data.map(r => ({ ...r, sentences: db.sentences.find(s => String(s.id) === String(r.sentence_id)) || null }));
+      } else {
+        data = data.map(r => ({ ...r }));
+      }
+      if (st.order) {
+        data.sort((a, b) => {
+          const x = a[st.order.col], y = b[st.order.col];
+          return (x > y ? 1 : x < y ? -1 : 0) * (st.order.asc ? 1 : -1);
+        });
+      }
+      if (st.limit) data = data.slice(0, st.limit);
+      if (st.single || st.maybe) data = data[0] || null;
+      return { data, error: null };
+    }
+
+    if (st.op === 'insert' || st.op === 'upsert') {
+      const arr = Array.isArray(st.payload) ? st.payload : [st.payload];
+      const out = [];
+      arr.forEach(row => {
+        if (st.table === 'user_profile') {
+          const base = {
+            level: 'Beginner', score: 0, streak: 0, today_count: 0,
+            today_date: today(), last_active: null, recent_acc: 0, round_count: 0
+          };
+          const idx = rows.findIndex(r => String(r.id) === String(row.id));
+          if (idx >= 0) rows[idx] = { ...base, ...rows[idx], ...row };
+          else rows.push({ ...base, ...row });
+          out.push({ ...base, ...row });
+          return;
+        }
+        const conflict = st.opts && st.opts.onConflict;
+        const idx = conflict ? rows.findIndex(r => String(r[conflict]) === String(row[conflict])) : -1;
+        if (idx >= 0) {
+          if (st.opts && st.opts.ignoreDuplicates) return;
+          rows[idx] = { ...rows[idx], ...row };
+          out.push(rows[idx]);
+        } else {
+          const nr = { id: db.nextId++, ...row };
+          if (st.table === 'mistakes' && !nr.created_at) nr.created_at = new Date().toISOString();
+          rows.push(nr);
+          out.push(nr);
+        }
+      });
+      persist(db);
+      return { data: st.single ? (out[0] || null) : out, error: null };
+    }
+
+    if (st.op === 'update') {
+      const targets = rows.filter(match);
+      targets.forEach(r => Object.assign(r, st.payload));
+      persist(db);
+      return { data: targets, error: null };
+    }
+
+    if (st.op === 'delete') {
+      db[st.table] = rows.filter(r => !match(r));
+      persist(db);
+      return { data: null, error: null };
+    }
+    return { data: null, error: null };
+  }
+
+  function from(table) {
+    const st = { table, filters: [], order: null, limit: null, single: false, maybe: false, op: 'select', payload: null, opts: null };
+    const api = {
+      select() { return api; },
+      eq(col, val) { st.filters.push([col, val]); return api; },
+      order(col, o) { st.order = { col, asc: !(o && o.ascending === false) }; return api; },
+      limit(n) { st.limit = n; return api; },
+      single() { st.single = true; return exec(st); },
+      maybeSingle() { st.maybe = true; return exec(st); },
+      insert(rows) { st.op = 'insert'; st.payload = rows; return api; },
+      upsert(rows, opts) { st.op = 'upsert'; st.payload = rows; st.opts = opts || null; return api; },
+      update(patch) { st.op = 'update'; st.payload = patch; return api; },
+      delete() { st.op = 'delete'; return api; },
+      then(res, rej) { return Promise.resolve(exec(st)).then(res, rej); }
+    };
+    return api;
+  }
+
+  return { from, __local: true };
 }
 
-function getMiddleHidden(s) {
-  const given = (s.hidden || []).map(h => clean(h)).filter(Boolean);
-  if (given.length) return given;
-  const words = s.en.split(' ').map(clean).filter(w => w.length >= 4);
-  if (words.length >= 2) return [words[Math.floor(words.length / 3)], words[Math.floor((words.length * 2) / 3)]];
-  return words.slice(0, 1);
-}
-
-/* ===== Saved Words (LocalStorage) ===== */
+/* =====================================================================
+   SAVED WORDS + GOOGLE SHEETS SYNC
+   ===================================================================== */
 function isSaved(word) {
   const k = clean(word);
   return savedWords.some(x => clean(x.w) === k);
 }
+
+function persistSaved() {
+  L.setItem('saved_words', JSON.stringify(savedWords));
+}
+
 function toggleSaveWord(obj) {
   const k = clean(obj.w);
   if (!k) return false;
   if (isSaved(k)) {
     savedWords = savedWords.filter(x => clean(x.w) !== k);
-    L.setItem('saved_words', JSON.stringify(savedWords));
+    persistSaved();
     toast('Removed from saved words');
+    renderSyncStatus();
     return false;
-  } else {
-    savedWords.unshift({ w: obj.w, bn: obj.bn || '', pr: obj.pr || '', ex: obj.ex || '' });
-    L.setItem('saved_words', JSON.stringify(savedWords));
-    toast('Saved to vocabulary');
-    return true;
+  }
+  const item = {
+    w: obj.w,
+    bn: obj.bn || '',
+    pr: obj.pr || '',
+    ex: obj.ex || '',
+    at: new Date().toISOString(),
+    synced: false
+  };
+  savedWords.unshift(item);
+  persistSaved();
+  toast('Saved to vocabulary');
+  if (cfg('sheet_auto') === '1' && cfg('sheet_url')) {
+    syncWords([item]).catch(() => {});
+  }
+  renderSyncStatus();
+  return true;
+}
+
+function sheetPayload(items) {
+  return {
+    source: 'Speak Easy',
+    words: items.map(x => ({
+      w: x.w,
+      bn: x.bn || '',
+      pr: x.pr || '',
+      ex: x.ex || '',
+      at: x.at || new Date().toISOString(),
+      src: 'Speak Easy'
+    }))
+  };
+}
+
+async function postToSheet(items) {
+  const url = cfg('sheet_url');
+  if (!url) throw new Error('Add your Apps Script Web App URL in Settings');
+  const body = JSON.stringify(sheetPayload(items));
+
+  // text/plain avoids a CORS preflight; Apps Script accepts it.
+  try {
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body,
+      redirect: 'follow'
+    });
+    const txt = await r.text();
+    try {
+      const j = JSON.parse(txt);
+      if (j && j.ok === false) throw new Error(j.error || 'Apps Script returned an error');
+      return j;
+    } catch (e) {
+      if (e.message && /Apps Script returned/.test(e.message)) throw e;
+      return { ok: true, raw: txt };
+    }
+  } catch (e) {
+    // Fallback: fire-and-forget opaque request (still writes the row).
+    await fetch(url, {
+      method: 'POST',
+      mode: 'no-cors',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body
+    });
+    return { ok: true, opaque: true };
   }
 }
 
-/* ===== UI Helpers ===== */
+async function syncWords(items) {
+  if (!items.length) return { ok: true, added: 0 };
+  const res = await postToSheet(items);
+  items.forEach(it => {
+    const found = savedWords.find(x => clean(x.w) === clean(it.w));
+    if (found) found.synced = true;
+  });
+  persistSaved();
+  renderSyncStatus();
+  return res;
+}
+
+async function manualSync() {
+  const url = cfg('sheet_url');
+  if (!url) { toast('Add your Apps Script URL in Settings'); return openSettings(); }
+  const pending = savedWords.filter(x => !x.synced);
+  if (!pending.length) { toast('Everything is already synced'); return; }
+  const btn = $('#bSyncNow');
+  btn.disabled = true;
+  try {
+    const res = await syncWords(pending);
+    toast(res && res.added != null ? `Synced ${res.added} word(s) to Google Sheets` : `Synced ${pending.length} word(s)`);
+  } catch (e) {
+    toast('Sync failed: ' + (e.message || 'check the URL'));
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function renderSyncStatus() {
+  const el = $('#syncStatus');
+  if (!el) return;
+  const url = cfg('sheet_url');
+  const pending = savedWords.filter(x => !x.synced).length;
+  el.className = 'sync-status';
+  if (!url) {
+    el.textContent = 'Google Sheets sync is off · add your Web App URL in Settings';
+  } else if (pending) {
+    el.textContent = `${pending} word${pending > 1 ? 's' : ''} waiting to sync · auto-sync is ${cfg('sheet_auto') === '1' ? 'on' : 'off'}`;
+    el.classList.add('bad');
+  } else {
+    el.textContent = `All ${savedWords.length} saved word${savedWords.length === 1 ? '' : 's'} backed up to Google Sheets`;
+    el.classList.add('ok');
+  }
+}
+
+/* =====================================================================
+   PROGRESSIVE QUEUE
+   ===================================================================== */
+function buildProgressiveQueue(sentences, opts = {}) {
+  const base = sentences.slice(0, opts.limit || UNIQUE_PER_LEVEL);
+  const out = [];
+
+  if (opts.perItem) {
+    const counts = [];
+    base.forEach(s => {
+      const stages = s._open ? STAGES_OPEN : STAGES_NORMAL;
+      counts.push(stages.length);
+      for (let st = 0; st < stages.length; st++) out.push({ ...s, _stage: st });
+    });
+    out._perItem = true;
+    out._counts = counts;
+  } else {
+    const stages = opts.stages || STAGES_NORMAL;
+    for (let st = 0; st < stages.length; st++) {
+      base.forEach(s => out.push({ ...s, _stage: st }));
+    }
+    out._per = base.length;
+  }
+  return out;
+}
+
+function stageKey(s) {
+  const stages = s._open ? STAGES_OPEN : STAGES_NORMAL;
+  return (stages[s._stage || 0] || stages[0]).key;
+}
+function isFinalStage(s) {
+  const stages = s._open ? STAGES_OPEN : STAGES_NORMAL;
+  return (s._stage || 0) === stages.length - 1;
+}
+
+function sentenceTokens(s) {
+  return String(s.en || '').split(/\s+/).filter(Boolean);
+}
+
+function contentIndices(s) {
+  const toks = sentenceTokens(s);
+  const out = [];
+  toks.forEach((t, idx) => {
+    const k = clean(t);
+    if (k.length >= 4 && !STOP.has(k)) out.push(idx);
+  });
+  return out;
+}
+
+function lightHidden(s) {
+  const toks = sentenceTokens(s);
+  const given = (s.hidden || []).map(clean).filter(Boolean);
+  const fromGiven = toks.filter(t => given.includes(clean(t))).map(clean);
+  if (fromGiven.length) return [fromGiven[0]];
+  const ci = contentIndices(s);
+  if (!ci.length) return [];
+  return [clean(toks[ci[Math.floor(ci.length / 2)]])];
+}
+
+function heavyHidden(s) {
+  const toks = sentenceTokens(s);
+  const ci = contentIndices(s);
+  if (!ci.length) return toks.map(clean).filter(Boolean);
+
+  const edge = new Set([0, toks.length - 1]);
+  let picks = ci.filter((idx, k) => k % 2 === 0 && !edge.has(idx));
+  const target = Math.max(2, Math.ceil(ci.length * 0.55));
+  if (picks.length < target) picks = ci.filter(idx => !edge.has(idx)).slice(0, target);
+
+  const set = new Set(picks.map(idx => clean(toks[idx])));
+  lightHidden(s).forEach(w => set.add(w));
+  return [...set];
+}
+
+function hiddenForStage(s, stage) {
+  if (s._open) return [];
+  const key = (STAGES_NORMAL[stage] || STAGES_NORMAL[0]).key;
+  if (key === 'light') return lightHidden(s);
+  if (key === 'heavy') return heavyHidden(s);
+  if (key === 'recall') return sentenceTokens(s).map(clean).filter(Boolean);
+  return [];
+}
+
+/* =====================================================================
+   UI HELPERS
+   ===================================================================== */
 function toast(t) {
   const e = $('#toast');
   e.textContent = t;
   e.hidden = false;
   clearTimeout(toast.t);
-  toast.t = setTimeout(() => { e.hidden = true; }, 3000);
+  toast.t = setTimeout(() => { e.hidden = true; }, 3200);
 }
 
 function setStatus(main, sub, cls = '') {
@@ -150,12 +503,7 @@ function updateUI() {
 
 function getLevelDef(num) {
   if (num <= LEVELS.length) return LEVELS[num - 1];
-  return {
-    num,
-    title: `Fluency stage ${num - LEVELS.length}`,
-    topic: null,
-    level: 'Intermediate'
-  };
+  return { num, title: `Fluency stage ${num - LEVELS.length}`, topic: null, level: 'Intermediate' };
 }
 
 function renderLevelMap() {
@@ -168,7 +516,7 @@ function renderLevelMap() {
     const isDone = lv.num < unlocked;
     const isActive = lv.num === unlocked;
     const cls = isDone ? 'done' : isActive ? 'active' : 'locked';
-    const sub = isDone ? 'Completed · 3-step mastery' : isActive ? 'Ready · 5 sentences × 3 steps' : 'Complete previous level to unlock';
+    const sub = isDone ? 'Completed · 5-step mastery' : isActive ? 'Ready · 5 sentences × 5 steps' : 'Complete previous level to unlock';
     const icon = isDone ? SVG.check : isActive ? SVG.play : SVG.lock;
 
     html += `
@@ -196,17 +544,22 @@ function showTab(t) {
   $$('.tab').forEach(e => { e.hidden = e.id !== t; });
   $$('#bottomNav button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
   if (t === 'topics') loadTopics();
-  if (t === 'vocab') { loadMistakes(); renderSavedWords(); }
+  if (t === 'vocab') { loadMistakes(); renderSavedWords(); renderSyncStatus(); }
 }
 
 function openSettings() {
   $('#kG').value = cfg('gk');
   $('#kU').value = cfg('su');
   $('#kA').value = cfg('sk');
+  $('#kSheet').value = cfg('sheet_url');
+  $('#kAutoSync').checked = cfg('sheet_auto') === '1';
+  $('#sheetTestMsg').textContent = '';
   $('#settings').showModal();
 }
 
-/* ===== Clear Bengali & Optional English TTS ===== */
+/* =====================================================================
+   AUDIO
+   ===================================================================== */
 function stopSpeech() {
   speakToken++;
   if ('speechSynthesis' in window) speechSynthesis.cancel();
@@ -280,7 +633,7 @@ async function geminiBn(text) {
         method: 'POST', signal: ac.signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          contents: [{ parts: [{ text: text }] }],
+          contents: [{ parts: [{ text }] }],
           generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Kore' } } } }
         })
       });
@@ -364,11 +717,15 @@ function speakEn(text, rate = 1) {
   }, 60);
 }
 
-/* ===== Speech Recognition ===== */
+/* =====================================================================
+   SPEECH RECOGNITION
+   ===================================================================== */
 function startListening(auto = false) {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) return setStatus('Not supported', 'Please use Google Chrome', 'bad');
   if (rec) return;
+  if (silentMode) return;
+  if (stageKey(Q[i] || {}) === 'learn') return;
   if (auto && micBlocked) return;
   if (!auto) micBlocked = false;
   manualStop = false;
@@ -406,7 +763,7 @@ function startListening(auto = false) {
     $('#mic').classList.remove('live');
     $('#bStop').disabled = true;
     if (txt) {
-      checkSpeech(txt);
+      checkAnswer(txt, 'voice');
     } else if (!passedCurrent) {
       $('#micLbl').textContent = 'Start';
       setStatus('Ready', 'Tap Start to speak');
@@ -426,7 +783,9 @@ function stopListening() {
   if (rec) rec.stop();
 }
 
-/* ===== Supabase Profile ===== */
+/* =====================================================================
+   PROFILE
+   ===================================================================== */
 async function loadProfile() {
   let { data, error } = await sb.from('user_profile').select('*').eq('id', 1).maybeSingle();
   if (error) throw error;
@@ -436,6 +795,12 @@ async function loadProfile() {
   }
   P = data;
   if (!P.level) P.level = 'Beginner';
+  // Normalise counters: a freshly inserted row (or an older saved row) may not
+  // contain every numeric column, which would otherwise produce NaN in the UI.
+  ['score', 'streak', 'today_count', 'recent_acc', 'round_count'].forEach(k => {
+    const n = Number(P[k]);
+    P[k] = Number.isFinite(n) ? n : 0;
+  });
   if (P.today_date !== today()) { P.today_count = 0; P.today_date = today(); }
   if (P.last_active && P.last_active !== today() && P.last_active !== yest()) P.streak = 0;
   updateUI();
@@ -463,7 +828,9 @@ function award() {
 
 const addMistake = s => s.id && sb.from('mistakes').upsert({ sentence_id: s.id }, { onConflict: 'sentence_id', ignoreDuplicates: true });
 
-/* ===== Practice Flow ===== */
+/* =====================================================================
+   PRACTICE FLOW
+   ===================================================================== */
 function openPracticeView() {
   $('#practiceView').hidden = false;
   document.body.style.overflow = 'hidden';
@@ -493,6 +860,7 @@ async function startLevel(lvlNum) {
   $('#pSessionScore').textContent = '+0';
   $('#pSkel').hidden = false;
   $('#pCard').hidden = true;
+  $('#learnCta').hidden = true;
 
   try {
     let { data, error } = await sb.from('sentences').select('*').limit(300);
@@ -517,7 +885,7 @@ async function startLevel(lvlNum) {
     const picked = [...shuf(primary), ...shuf(otherUnseen), ...shuf(seen)].slice(0, UNIQUE_PER_LEVEL);
 
     Q = buildProgressiveQueue(picked);
-    i = 0; round = { ok: 0 };
+    i = 0; round = { ok: 0, first: 0, total: 0 };
     renderQuestion();
   } catch (e) {
     closePracticeView();
@@ -531,13 +899,13 @@ async function startTopicPractice(topicName) {
   openPracticeView();
   $('#pTitle').textContent = topicName;
   $('#pSessionScore').textContent = '+0';
-  $('#pSkel').hidden = false; $('#pCard').hidden = true;
+  $('#pSkel').hidden = false; $('#pCard').hidden = true; $('#learnCta').hidden = true;
 
   const { data, error } = await sb.from('sentences').select('*').eq('topic', topicName).limit(100);
   if (error) { closePracticeView(); return toast(error.message); }
   if (!data.length) { closePracticeView(); return toast('No sentences in this topic'); }
   Q = buildProgressiveQueue(shuf(data));
-  i = 0; round = { ok: 0 };
+  i = 0; round = { ok: 0, first: 0, total: 0 };
   renderQuestion();
 }
 
@@ -547,31 +915,99 @@ async function startMistakePractice() {
   openPracticeView();
   $('#pTitle').textContent = 'Mistake revision';
   $('#pSessionScore').textContent = '+0';
-  $('#pSkel').hidden = false; $('#pCard').hidden = true;
+  $('#pSkel').hidden = false; $('#pCard').hidden = true; $('#learnCta').hidden = true;
 
   const { data, error } = await sb.from('mistakes').select('sentences(*)');
   if (error) { closePracticeView(); return toast(error.message); }
   const rows = shuf(data.map(r => r.sentences).filter(Boolean));
   if (!rows.length) { closePracticeView(); return toast('No mistakes to revise'); }
   Q = buildProgressiveQueue(rows);
-  i = 0; round = { ok: 0 };
+  i = 0; round = { ok: 0, first: 0, total: 0 };
   renderQuestion();
 }
 
 function startTest() {
   mode = 'test'; testRes = [];
-  Q = TEST.map(t => ({ ...t, hidden: [], words: [], _stage: 0 }));
-  i = 0; round = { ok: 0 };
+  Q = TEST.map(t => ({ ...t, hidden: [], words: [], _stage: 1 }));
+  i = 0; round = { ok: 0, first: 0, total: 0 };
   openPracticeView();
   $('#pTitle').textContent = 'Level assessment';
   $('#pSessionScore').textContent = 'Test';
   renderQuestion();
 }
 
+/* =====================================================================
+   "CREATE QUESTIONS" FROM SAVED VOCABULARY
+   ===================================================================== */
+async function startVocabQuestions() {
+  if (!sb) return openSettings();
+  if (savedWords.length < 2) return toast('Save at least 2 words first');
+
+  mode = 'vocabq';
+  openPracticeView();
+  $('#pTitle').textContent = 'Questions from your words';
+  $('#pSessionScore').textContent = '+0';
+  $('#pSkel').hidden = false;
+  $('#pCard').hidden = true;
+  $('#learnCta').hidden = true;
+  $('#stageStrip').innerHTML = '';
+
+  const pool = savedWords.slice(0, 12);
+  let items = [];
+
+  if (cfg('gk')) {
+    try {
+      const res = await gem(`You are a Spoken English coach for a Bengali learner.
+The learner saved these vocabulary words: ${JSON.stringify(pool.map(x => ({ word: x.w, bengali: x.bn, example: x.ex })))}
+Create 5 NEW short practice sentences, each built around ONE of these saved words (use each word naturally, 6-12 words per sentence).
+Return ONLY a JSON array of 5 items:
+{"en":"English sentence","bn":"natural Bengali meaning","target":"the saved word used","hidden":["1-2 key words from en, lowercase"],"topic":"Vocabulary","level":"Beginner","words":[{"w":"target word","bn":"Bengali meaning","pr":"Bengali-script pronunciation"}]}`);
+      const arr = Array.isArray(res) ? res : (Array.isArray(res && res.sentences) ? res.sentences : []);
+      items = arr.filter(x => x && x.en && x.bn).slice(0, 5).map(x => ({
+        en: String(x.en).trim(),
+        bn: String(x.bn).trim(),
+        target: clean(x.target || ''),
+        hidden: Array.isArray(x.hidden) ? x.hidden.map(h => String(h).toLowerCase()) : [],
+        topic: 'Vocabulary',
+        level: 'Beginner',
+        words: Array.isArray(x.words) ? x.words : []
+      }));
+    } catch (e) {
+      console.warn('Vocab question AI failed', e);
+      toast('AI unavailable — using your saved examples');
+    }
+  }
+
+  if (!items.length) {
+    items = pool.slice(0, 6).map(x => {
+      const ex = (x.ex || '').trim();
+      const hasEx = ex && ex.toLowerCase().includes(String(x.w).toLowerCase());
+      return {
+        en: hasEx ? ex : '',
+        bn: x.bn ? `${x.w} = ${x.bn}` : x.w,
+        target: clean(x.w),
+        hidden: hasEx ? [clean(x.w)] : [],
+        topic: 'Vocabulary',
+        level: 'Beginner',
+        words: [{ w: x.w, bn: x.bn || '', pr: x.pr || '' }],
+        _open: !hasEx
+      };
+    });
+  }
+
+  Q = buildProgressiveQueue(items, { limit: 6, perItem: true });
+  i = 0; round = { ok: 0, first: 0, total: 0 };
+  renderQuestion();
+}
+
+/* =====================================================================
+   RENDER QUESTION
+   ===================================================================== */
 function renderQuestion() {
   clearTimeout(autoNextTimer);
   const s = Q[i];
-  const stage = s._stage ?? 0; // 0 = full, 1 = blanks, 2 = all hidden
+  if (!s) return;
+  const key = stageKey(s);
   passedCurrent = false;
   tries = 0; idleTries = 0;
 
@@ -581,56 +1017,173 @@ function renderQuestion() {
   $('#tip').hidden = true;
   $('#you').hidden = true;
   $('#you').textContent = '';
-
+  $('#en').className = 'p-en';
+  $('#en').innerHTML = '';
   $('#bNext').disabled = true;
+  $('#bSilentNext').disabled = true;
   $('#bStop').disabled = true;
   $('#mic').className = 'circle-btn lg';
   $('#micIcon').innerHTML = SVG.mic;
   $('#micLbl').textContent = 'Start';
+  $('#typeInput').value = '';
+  $('#typeInput').className = '';
+  $('#buildAnswer').innerHTML = '<span class="ba-ph">Tap the words below…</span>';
+  $('#buildPool').innerHTML = '';
+  buildTiles = []; buildAnswer = [];
 
   renderDots();
+  renderStageStrip(s);
+  renderCounter(s);
+  renderHints(s, key);
+  renderNewWord(s, key);
+  renderSentence(s, key);
+  renderControlsForStage(key);
+  applySilentMode(false);
+
+  $('#bn').textContent = s.bn || '';
 
   if (mode === 'test') {
     setStatus('Ready', 'Tap Start to speak');
-  } else if (stage === 0) {
-    setStatus('Step 1 of 3 · Read & Speak', 'Read the full English sentence clearly');
-  } else if (stage === 1) {
-    setStatus('Step 2 of 3 · Fill the Blanks', 'Speak the full sentence including missing words');
+  } else if (key === 'learn') {
+    setStatus('Step 1 · Learn', s._open ? 'Read the word, meaning and example' : 'Read, listen, and understand every word');
+  } else if (key === 'hint') {
+    setStatus(s._open ? 'Step 2 · Example' : 'Step 2 · Word hints', s._open ? 'Say your own sentence with this word' : 'Speak the full sentence using the hint chips');
+  } else if (key === 'light') {
+    setStatus('Step 3 · Light blanks', 'Speak the full sentence — fill the missing word');
+  } else if (key === 'heavy') {
+    setStatus('Step 4 · Heavy blanks', 'Most words are hidden. Rebuild the sentence aloud');
   } else {
-    setStatus('Step 3 of 3 · Full Recall', 'Translate from Bengali and speak in English');
+    setStatus(s._open ? 'Final step · Produce' : 'Step 5 · Full recall', s._open ? 'Make your own sentence with this word' : 'Only Bengali is shown. Say the full English sentence');
   }
 
-  const wordsArr = Array.isArray(s.words) ? s.words : [];
-  const hidLower = stage === 1 ? getMiddleHidden(s) : [];
-  const spotlight = wordsArr.find(x => hidLower.includes(clean(x.w))) || wordsArr[0];
+  // Auto Bengali narration, then auto-listen (never on the Learn step)
+  speakBn(s.bn).then(done => {
+    if (cfg('gk') && Q[i] === s && Q[i + 1]) geminiBn(Q[i + 1].bn).catch(() => {});
+    if (!done || !autoMic || silentMode || key === 'learn' || mode === 'test') return;
+    setTimeout(() => {
+      if (Q[i] === s && !rec && !passedCurrent && !$('#practiceView').hidden && !$('#done').open) startListening(true);
+    }, 250);
+  });
 
-  if (spotlight && mode !== 'test' && stage < 2) {
+  if (key === 'learn' && !s._open) {
+    // Play the English model sentence once after the Bengali prompt.
+    setTimeout(() => {
+      if (Q[i] === s && stageKey(s) === 'learn') speakEn(s.en, 0.92);
+    }, 1400);
+  }
+}
+
+function renderCounter(s) {
+  const el = $('#pCounter');
+  if (mode === 'test') { el.textContent = `Question ${i + 1} of ${Q.length}`; return; }
+  if (Q._perItem && Q._counts) {
+    let idx = i, item = 0;
+    while (item < Q._counts.length - 1 && idx >= Q._counts[item]) { idx -= Q._counts[item]; item++; }
+    el.textContent = `Word ${item + 1} of ${Q._counts.length} \u00b7 Step ${idx + 1} of ${Q._counts[item]}`;
+  } else if (Q._per) {
+    const per = Q._per;
+    const stageIdx = Math.floor(i / per);
+    const sentIdx = (i % per) + 1;
+    el.textContent = `Sentence ${sentIdx} of ${per} · Step ${stageIdx + 1} of ${STAGES_NORMAL.length}`;
+  } else {
+    el.textContent = `Question ${i + 1} of ${Q.length}`;
+  }
+}
+
+function renderStageStrip(s) {
+  const strip = $('#stageStrip');
+  if (mode === 'test') { strip.innerHTML = ''; strip.hidden = true; return; }
+  strip.hidden = false;
+  const stages = s._open ? STAGES_OPEN : STAGES_NORMAL;
+  strip.innerHTML = stages.map((st, idx) => {
+    const cls = idx < (s._stage || 0) ? 'done' : idx === (s._stage || 0) ? 'active' : '';
+    return `<span class="stage-chip ${cls}"><b>${idx + 1}</b>${st.short}</span>`;
+  }).join('');
+}
+
+function renderHints(s, key) {
+  const row = $('#hintRow');
+  const show = mode !== 'test' && (key === 'learn' || key === 'hint' || key === 'light');
+  if (!show) { row.hidden = true; row.innerHTML = ''; return; }
+
+  const words = Array.isArray(s.words) ? s.words : [];
+  const focus = [...new Set([...lightHidden(s), ...heavyHidden(s)])];
+  let chips = words.filter(w => w && w.w && w.bn && (focus.includes(clean(w.w)) || key === 'learn' || key === 'hint'));
+  if (!chips.length) chips = words.filter(w => w && w.w && w.bn);
+  chips = chips.slice(0, 4);
+
+  if (!chips.length) { row.hidden = true; row.innerHTML = ''; return; }
+
+  row.hidden = false;
+  row.innerHTML = chips.map(w => `
+    <button class="hint-chip" data-hint-word="${esc(w.w)}">
+      <strong>${esc(w.w)}</strong><span>= ${esc(w.bn)}</span>
+    </button>
+  `).join('');
+  row.querySelectorAll('[data-hint-word]').forEach(btn => {
+    btn.onclick = () => speakEn(btn.dataset.hintWord, 0.9);
+  });
+}
+
+function renderNewWord(s, key) {
+  const wordsArr = Array.isArray(s.words) ? s.words : [];
+  const focus = lightHidden(s);
+  const spotlight = wordsArr.find(x => x && focus.includes(clean(x.w))) || wordsArr[0];
+
+  if (spotlight && mode !== 'test' && (key === 'learn' || key === 'hint' || key === 'light')) {
     currentNwObj = { w: spotlight.w, bn: spotlight.bn, pr: spotlight.pr, ex: s.en };
     $('#nwWord').textContent = spotlight.w;
     $('#nwPron').textContent = spotlight.pr ? `(${spotlight.pr})` : '';
-    $('#nwBn').textContent = `= ${spotlight.bn}`;
+    $('#nwBn').textContent = spotlight.bn ? `= ${spotlight.bn}` : '';
     $('#bNwSave').classList.toggle('saved', isSaved(spotlight.w));
     $('#newWordBox').hidden = false;
-    $('#newWordBox').classList.remove('open');
-    $('#bNwEye').innerHTML = SVG.eye;
-    $('#bNwEye').setAttribute('aria-label', 'Show word');
+    $('#newWordBox').classList.toggle('open', key === 'learn');
+    $('#bNwEye').innerHTML = key === 'learn' ? SVG.eyeOff : SVG.eye;
+    $('#bNwEye').setAttribute('aria-label', key === 'learn' ? 'Hide word' : 'Show word');
   } else {
     currentNwObj = null;
     $('#newWordBox').hidden = true;
   }
+}
 
-  // Render English Sentence based on stage (0 = full, 1 = partial blanks, 2 = all blanks)
+function renderSentence(s, key) {
   const en = $('#en');
   en.innerHTML = '';
-  s.en.split(' ').forEach(w => {
+
+  if (s._open) {
+    if (key === 'recall') {
+      en.className = 'p-en recall';
+      en.innerHTML = `Use this word in your own sentence:<br><span class="recall-word">${esc(s.target || (s.words && s.words[0] && s.words[0].w) || '')}</span>`;
+      return;
+    }
+    en.className = 'p-en recall';
+    en.innerHTML = `Your word: <span class="recall-word">${esc(s.target || (s.words && s.words[0] && s.words[0].w) || '')}</span>`;
+    if (s.en) {
+      const p = document.createElement('p');
+      p.style.cssText = 'margin-top:12px;font-size:0.95rem;font-weight:500;color:#4B5563;';
+      p.textContent = 'Example: ' + s.en;
+      en.appendChild(p);
+    }
+    return;
+  }
+
+  if (key === 'recall') {
+    en.className = 'p-en recall';
+    en.innerHTML = `<span style="font-size:0.82rem;font-weight:600;letter-spacing:0.08em;text-transform:uppercase;color:#9CA3AF;">Say it in English</span>`;
+    return;
+  }
+
+  const hidden = hiddenForStage(s, s._stage || 0);
+  const toks = sentenceTokens(s);
+
+  toks.forEach(w => {
     const k = clean(w);
     const sp = document.createElement('span');
-    const hideThis = (stage === 2 && k.length > 0) || (stage === 1 && hidLower.includes(k));
-    if (hideThis) {
+    if (k && hidden.includes(k)) {
       sp.className = 'blank';
       sp.dataset.k = k;
       sp.dataset.p = w.replace(/^[A-Za-z']+/, '');
-      sp.textContent = '_'.repeat(Math.min(k.length, 6)) + sp.dataset.p;
+      sp.textContent = '_'.repeat(Math.min(Math.max(k.length, 2), 7)) + sp.dataset.p;
     } else {
       sp.className = 'w';
       sp.textContent = w;
@@ -638,16 +1191,126 @@ function renderQuestion() {
     }
     en.append(sp, ' ');
   });
+}
 
-  $('#bn').textContent = s.bn;
+function renderControlsForStage(key) {
+  const learn = key === 'learn' && mode !== 'test';
+  $('#learnCta').hidden = !learn;
+  $('#pControls').hidden = learn;
+  $('#silentPanel').hidden = true;
+  if (learn) {
+    $('#bNext').disabled = true;
+    $('#bSilentNext').disabled = true;
+  }
+}
 
-  speakBn(s.bn).then(done => {
-    if (cfg('gk') && Q[i] === s && Q[i + 1]) geminiBn(Q[i + 1].bn).catch(() => {});
-    if (!done || !autoMic) return;
-    setTimeout(() => { if (Q[i] === s && !rec && !passedCurrent && !$('#practiceView').hidden && !$('#done').open) startListening(true); }, 250);
+/* =====================================================================
+   SILENT MODE
+   ===================================================================== */
+function applySilentMode(focus = true) {
+  const s = Q[i];
+  const key = s ? stageKey(s) : 'hint';
+  const learn = key === 'learn' && mode !== 'test';
+  const active = silentMode && !learn;
+
+  $('#practiceView').classList.toggle('silent', silentMode);
+  $('#bSilent').classList.toggle('on', silentMode);
+  $('#bSilent').setAttribute('aria-pressed', String(silentMode));
+
+  $('#silentPanel').hidden = !active;
+  $('#pControls').hidden = silentMode || learn;
+
+  if (!active) return;
+
+  $('#silentPanel').querySelectorAll('.silent-tab').forEach(t => t.classList.toggle('on', t.dataset.sm === silentTab));
+  $('#typePane').hidden = silentTab !== 'type';
+  $('#buildPane').hidden = silentTab !== 'build';
+
+  if (silentTab === 'build') renderBuildTiles(s);
+
+  // In silent mode the mic instructions are irrelevant, so show typing guidance.
+  if (!passedCurrent) {
+    const prompts = {
+      hint:   ['Type the sentence', 'Use the hint chips above if you get stuck'],
+      light:  ['Type the sentence', 'Fill in the missing word'],
+      heavy:  ['Type the sentence', 'Most words are hidden \u2014 rebuild it'],
+      recall: ['Type from memory', 'No English shown \u2014 write the full sentence']
+    };
+    const pr = prompts[key] || ['Type your answer', 'Write the full sentence'];
+    setStatus(pr[0], pr[1]);
+  }
+
+  if (focus && silentTab === 'type' && !passedCurrent) {
+    setTimeout(() => { try { $('#typeInput').focus(); } catch (e) {} }, 80);
+  }
+}
+
+function renderBuildTiles(s) {
+  if (!s || s._open || stageKey(s) === 'recall') {
+    // For recall, the learner must produce from memory, so no tiles are offered.
+    $('#buildPool').innerHTML = '<span class="ba-ph" style="font-size:0.8rem;">No tiles in recall — type your answer instead.</span>';
+    $('#buildAnswer').innerHTML = '<span class="ba-ph">Use the Keyboard tab for this step…</span>';
+    return;
+  }
+  const toks = sentenceTokens(s).map(w => w.replace(/[.,!?;:]+$/, '')).filter(Boolean);
+  buildTiles = shuf(toks.map((w, idx) => ({ id: idx, w })));
+  buildAnswer = [];
+  paintBuild();
+}
+
+function paintBuild() {
+  const ans = $('#buildAnswer');
+  if (!buildAnswer.length) {
+    ans.innerHTML = '<span class="ba-ph">Tap the words below…</span>';
+  } else {
+    ans.innerHTML = buildAnswer.map(id => {
+      const t = buildTiles.find(x => x.id === id);
+      return `<button class="tile in-answer" data-ans="${id}">${esc(t ? t.w : '')}</button>`;
+    }).join('');
+  }
+  $('#buildPool').innerHTML = buildTiles.map(t => {
+    const used = buildAnswer.includes(t.id);
+    return `<button class="tile ${used ? 'used' : ''}" data-tile="${t.id}">${esc(t.w)}</button>`;
+  }).join('');
+
+  ans.querySelectorAll('[data-ans]').forEach(b => {
+    b.onclick = () => {
+      buildAnswer = buildAnswer.filter(id => String(id) !== b.dataset.ans);
+      paintBuild();
+    };
+  });
+  $('#buildPool').querySelectorAll('[data-tile]').forEach(b => {
+    b.onclick = () => {
+      const id = Number(b.dataset.tile);
+      if (!buildAnswer.includes(id)) { buildAnswer.push(id); paintBuild(); }
+    };
   });
 }
 
+function switchSilentTab(tab) {
+  silentTab = tab;
+  $('#silentPanel').querySelectorAll('.silent-tab').forEach(t => t.classList.toggle('on', t.dataset.sm === tab));
+  $('#typePane').hidden = tab !== 'type';
+  $('#buildPane').hidden = tab !== 'build';
+  if (tab === 'build') renderBuildTiles(Q[i]);
+  if (tab === 'type') { try { $('#typeInput').focus(); } catch (e) {} }
+}
+
+function submitTyped() {
+  const txt = $('#typeInput').value.trim();
+  if (!txt) { toast('Type the sentence first'); return; }
+  checkAnswer(txt, 'typed');
+}
+
+function submitBuild() {
+  if (!buildAnswer.length) { toast('Tap some words first'); return; }
+  const txt = buildAnswer.map(id => (buildTiles.find(x => x.id === id) || {}).w || '').join(' ');
+  checkAnswer(txt, 'build');
+}
+
+/* =====================================================================
+   ANSWER CHECKING
+   ===================================================================== */
 function lev(a, b) {
   const d = Array.from({ length: a.length + 1 }, (_, x) => [x]);
   for (let y = 1; y <= b.length; y++) d[0][y] = y;
@@ -657,20 +1320,25 @@ function lev(a, b) {
 }
 const same = (a, b) => a === b || (a.length >= 5 && b.length >= 5 && lev(a, b) <= 1);
 
-function checkSpeech(txt) {
+function checkAnswer(txt, source) {
   const s = Q[i];
-  const stage = s._stage ?? 0;
+  if (!s) return;
+  const key = stageKey(s);
+  if (key === 'learn') return;
+
   const sw = norm(txt);
-  const hid = stage === 1 ? getMiddleHidden(s) : [];
+  const target = String(s.en || '');
+  const toks = sentenceTokens(s);
+  const hidden = hiddenForStage(s, s._stage || 0);
   let ok = 0, pos = 0, missedHidden = false;
 
-  const spans = s.en.split(' ').map(w => {
+  const spans = toks.map(w => {
     const sp = document.createElement('span');
     const k = clean(w);
     let j = -1;
     for (let x = pos; x < Math.min(sw.length, pos + 4); x++) if (same(sw[x], k)) { j = x; break; }
     const hit = j >= 0;
-    if (hit) pos = j + 1; else if (hid.includes(k)) missedHidden = true;
+    if (hit) pos = j + 1; else if (hidden.includes(k)) missedHidden = true;
     ok += hit ? 1 : 0;
     sp.className = 'w ' + (hit ? 'good' : 'bad');
     sp.textContent = w;
@@ -678,8 +1346,16 @@ function checkSpeech(txt) {
     return sp;
   });
 
-  $('#en').replaceChildren(...spans.flatMap(x => [x, ' ']));
-  const acc = ok / spans.length;
+  const acc = toks.length ? ok / toks.length : 0;
+
+  // Show what the learner said
+  $('#you').textContent = (source === 'voice' ? 'You: ' : 'Your answer: ') + txt;
+  $('#you').hidden = false;
+
+  // Paint token-level feedback when the English is visible
+  if (!s._open && key !== 'recall') {
+    $('#en').replaceChildren(...spans.flatMap(x => [x, ' ']));
+  }
 
   if (mode === 'test') {
     testRes.push(acc);
@@ -691,32 +1367,48 @@ function checkSpeech(txt) {
     return;
   }
 
-  if (acc >= 0.8 && !missedHidden) {
+  let pass;
+  if (s._open) {
+    const t = clean(s.target || (s.words && s.words[0] && s.words[0].w) || '');
+    const said = sw.some(w => same(w, t) || w.includes(t) || t.includes(w));
+    pass = said && sw.length >= 3;
+  } else {
+    pass = acc >= 0.8 && !missedHidden;
+  }
+
+  round.total++;
+  if (pass) {
     passedCurrent = true;
     $('#pCard').className = 'p-card card-ok';
+    $('#typeInput').classList.remove('bad');
+    $('#typeInput').classList.add('good');
     const last = i === Q.length - 1;
-    setStatus(last ? 'Level complete ✓' : 'GOOD', last ? 'Great work!' : 'Moving to next sentence...', 'ok');
+    setStatus(last ? 'Session complete ✓' : 'GOOD', last ? 'Great work!' : 'Moving to next...', 'ok');
     if (tries === 0) round.first = (round.first || 0) + 1;
     const dot = $$('.p-dot')[i]; if (dot) dot.className = 'p-dot done';
     award();
-    if (stage === 2) markSeen(s.id); // ৩য় ধাপ শেষ হলেই বাক্যটি শেখা হয়ে গেছে হিসেবে মার্ক হবে
+    if (isFinalStage(s)) markSeen(s.id);
     $('#bNext').disabled = false;
-    if (mode === 'mistake' && stage === 2 && s.id) {
+    $('#bSilentNext').disabled = false;
+    if (mode === 'mistake' && isFinalStage(s) && s.id) {
       sb.from('mistakes').delete().eq('sentence_id', s.id).then(() => {});
     }
-    autoNextTimer = setTimeout(advance, 1200);
+    autoNextTimer = setTimeout(advance, 1300);
   } else {
     $('#pCard').className = 'p-card card-bad';
-    setStatus('TRY AGAIN', 'Tap Try Again and speak clearly', 'bad');
-    $('#mic').classList.add('retry');
-    $('#micIcon').innerHTML = SVG.retry;
-    $('#micLbl').textContent = 'Try Again';
+    setStatus('TRY AGAIN', source === 'voice' ? 'Tap Try Again and speak clearly' : 'Check the sentence and try once more', 'bad');
+    $('#typeInput').classList.remove('good');
+    $('#typeInput').classList.add('bad');
     addMistake(s);
     tries++;
     if (tries >= 3) {
       $('#bNext').disabled = false;
+      $('#bSilentNext').disabled = false;
       setStatus('TRY AGAIN', 'Or tap Next to skip this one', 'bad');
-    } else if (autoMic) {
+    } else if (source === 'voice' && autoMic) {
+      $('#mic').classList.add('retry');
+      $('#micIcon').innerHTML = SVG.retry;
+      $('#micLbl').textContent = 'Try Again';
       autoNextTimer = setTimeout(() => { if (Q[i] === s && !rec && !passedCurrent) startListening(true); }, 1600);
     }
   }
@@ -725,6 +1417,7 @@ function checkSpeech(txt) {
 function advance() {
   clearTimeout(autoNextTimer);
   stopSpeech();
+  stopListening();
   i++;
   if (i >= Q.length) {
     return mode === 'test' ? finishTest() : finishRound();
@@ -741,12 +1434,13 @@ async function finishTest() {
 }
 
 function finishRound() {
-  const acc = (round.first || 0) / Q.length;
+  const scored = round.total || 1;
+  const acc = (round.first || 0) / scored;
   const pct = Math.round(acc * 100);
   P.recent_acc = pct;
 
   let title = 'Session complete';
-  let msg = `You got ${round.first || 0} of ${Q.length} right on the first try (${pct}%).`;
+  let msg = `You got ${round.first || 0} of ${scored} scored steps right on the first try (${pct}%).`;
 
   if (mode === 'level') {
     const currentUnlocked = getUnlockedLevel();
@@ -757,6 +1451,11 @@ function finishRound() {
       title = `Level ${activeLevelNum} complete`;
       msg += ` Level ${nextLv} is now unlocked.`;
     }
+  }
+
+  if (mode === 'vocabq') {
+    title = 'Vocabulary questions complete';
+    msg = `You practised ${scored} step${scored === 1 ? '' : 's'} built from your saved words.`;
   }
 
   if (acc >= 0.9 && P.level !== 'Intermediate') {
@@ -771,10 +1470,12 @@ function finishRound() {
   $('#doneNext').hidden = mode !== 'level';
   $('#done').showModal();
 
-  genBackground();
+  if (mode !== 'vocabq') genBackground();
 }
 
-/* ===== Tap-to-Meaning + Example Sentences Popover ===== */
+/* =====================================================================
+   WORD POPOVER
+   ===================================================================== */
 function ensureTipExBox() {
   let box = $('#tipEx');
   if (!box) {
@@ -864,14 +1565,11 @@ async function showWordTip(el, rawWord) {
   }
 }
 
-/* ===== Background Gemini Generator (Auto-Fallback) ===== */
+/* =====================================================================
+   GEMINI
+   ===================================================================== */
 async function gem(p) {
-  const models = [
-    'gemini-3.5-flash-lite',
-    'gemini-3.1-flash-lite',
-    'gemini-3.6-flash',
-    'gemini-3.8-flash'
-  ];
+  const models = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash'];
   let lastErr = 'Gemini থেকে কোনো উত্তর আসেনি';
 
   for (const m of models) {
@@ -919,7 +1617,7 @@ async function genBackground() {
 
     const weak = (m || []).map(r => r.sentences).filter(Boolean);
     const avoidList = (existing || []).map(r => r.en);
-    const avoidSet = new Set(avoidList.map(x => x.trim().toLowerCase()));
+    const avoidSet = new Set(avoidList.map(x => String(x).trim().toLowerCase()));
 
     const curLevel = (P && P.level) || 'Beginner';
     const recentAcc = (P && P.recent_acc) || 0;
@@ -970,7 +1668,9 @@ Return ONLY a JSON array of 15 items. Each item: {"en":"sentence","bn":"natural 
   }
 }
 
-/* ===== Topics, Mistakes & Saved Words ===== */
+/* =====================================================================
+   TOPICS, MISTAKES, SAVED WORDS
+   ===================================================================== */
 async function loadTopics() {
   if (!sb) return openSettings();
   const el = $('#topicList');
@@ -1023,9 +1723,12 @@ function renderSavedWords() {
         </div>
       `).join('')
     : '<div class="empty-state">Tap any English word during practice to save it here.</div>';
+  renderSyncStatus();
 }
 
-/* ===== Event Listeners ===== */
+/* =====================================================================
+   EVENT LISTENERS
+   ===================================================================== */
 $$('#bottomNav button').forEach(b => { b.onclick = () => showTab(b.dataset.tab); });
 $('#bStartMain').onclick = () => startLevel(getUnlockedLevel());
 $('#levelList').onclick = e => { const c = e.target.closest('.level-card'); if (c) startLevel(parseInt(c.dataset.level, 10)); };
@@ -1042,6 +1745,9 @@ $('#segSaved').onclick = () => {
 };
 
 $('#bRevise').onclick = startMistakePractice;
+$('#bMakeQuestions').onclick = startVocabQuestions;
+$('#bSyncNow').onclick = manualSync;
+
 $('#vocab').onclick = e => {
   const spk = e.target.closest('[data-speak-en]'); if (spk) speakEn(spk.dataset.speakEn, 1);
   const del = e.target.closest('[data-del-word]');
@@ -1071,26 +1777,86 @@ $('#bTipSave').onclick = e => {
 
 $('#bHint').onclick = () => {
   const s = Q[i]; if (!s) return;
-  $$('.blank').forEach(b => {
-    const k = b.dataset.k;
-    b.textContent = k[0] + '_'.repeat(Math.max(0, Math.min(k.length - 1, 5))) + b.dataset.p;
+  const blanks = $$('.blank');
+  blanks.forEach(b => {
+    const k = b.dataset.k || '';
+    b.textContent = (k[0] || '') + '_'.repeat(Math.max(0, Math.min(k.length - 1, 5))) + (b.dataset.p || '');
+    b.classList.add('revealed');
   });
-  const clue = (s.words || []).filter(x => (s.hidden || []).includes(clean(x.w))).map(x => x.bn).join(', ');
+  const clue = (s.words || []).filter(x => x && x.bn).slice(0, 3).map(x => `${x.w} = ${x.bn}`).join(' · ');
   setStatus('Hint', clue || 'First letters revealed');
 };
 
 $('#mic').onclick = () => startListening();
 $('#bStop').onclick = stopListening;
 $('#bNext').onclick = () => { if (passedCurrent || tries >= 3) advance(); };
+$('#bSilentNext').onclick = () => { if (passedCurrent || tries >= 3) advance(); };
+$('#learnCta').onclick = () => { if (stageKey(Q[i]) === 'learn') advance(); };
 
+/* Silent mode */
+$('#bSilent').onclick = () => {
+  silentMode = !silentMode;
+  L.setItem('silent_mode', silentMode ? '1' : '0');
+  if (silentMode) { stopListening(); stopSpeech(); }
+  applySilentMode();
+  toast(silentMode ? 'Silent mode on — type or tap word tiles' : 'Voice mode on');
+};
+$('#bSilentOff').onclick = () => {
+  silentMode = false;
+  L.setItem('silent_mode', '0');
+  applySilentMode(false);
+  toast('Voice mode on');
+};
+$('#silentPanel').querySelectorAll('.silent-tab').forEach(t => {
+  t.onclick = () => switchSilentTab(t.dataset.sm);
+});
+$('#bTypeCheck').onclick = submitTyped;
+$('#typeInput').addEventListener('keydown', e => {
+  if (e.key === 'Enter') { e.preventDefault(); submitTyped(); }
+});
+$('#bBuildCheck').onclick = submitBuild;
+$('#bBuildClear').onclick = () => { buildAnswer = []; paintBuild(); };
+
+/* Settings */
 $('#bRetake').onclick = () => sb ? startTest() : openSettings();
 $('#bSet').onclick = openSettings;
 $('#closeCfg').onclick = () => $('#settings').close();
 $('#saveCfg').onclick = () => {
+  const oldU = cfg('su'), oldK = cfg('sk');
   L.setItem('gk', $('#kG').value.trim());
   L.setItem('su', $('#kU').value.trim());
   L.setItem('sk', $('#kA').value.trim());
-  location.reload();
+  L.setItem('sheet_url', $('#kSheet').value.trim());
+  L.setItem('sheet_auto', $('#kAutoSync').checked ? '1' : '0');
+  $('#settings').close();
+  if (cfg('su') !== oldU || cfg('sk') !== oldK) {
+    location.reload();
+  } else {
+    toast('Settings saved');
+    renderSyncStatus();
+  }
+};
+
+$('#bTestSheet').onclick = async () => {
+  const url = $('#kSheet').value.trim();
+  if (!url) { $('#sheetTestMsg').textContent = 'Paste your Web App URL first'; return; }
+  L.setItem('sheet_url', url);
+  L.setItem('sheet_auto', $('#kAutoSync').checked ? '1' : '0');
+  const pending = savedWords.filter(x => !x.synced);
+  $('#sheetTestMsg').textContent = 'Sending…';
+  try {
+    if (!pending.length) {
+      // Send a single test row so the connection can be verified.
+      await postToSheet([{ w: '__test__', bn: 'sync test', pr: '', ex: 'Connection test from Speak Easy', at: new Date().toISOString() }]);
+      $('#sheetTestMsg').textContent = 'Connected ✓ (test row added)';
+    } else {
+      const res = await syncWords(pending);
+      $('#sheetTestMsg').textContent = `Connected ✓ ${res && res.added != null ? res.added + ' row(s) added' : pending.length + ' word(s) sent'}`;
+    }
+    renderSyncStatus();
+  } catch (e) {
+    $('#sheetTestMsg').textContent = 'Failed: ' + (e.message || 'check deployment access');
+  }
 };
 
 $('#doneHome').onclick = () => { $('#done').close(); closePracticeView(); };
@@ -1109,27 +1875,53 @@ $('#bNwEye').onclick = () => {
   $('#bNwEye').innerHTML = o ? SVG.eyeOff : SVG.eye;
   $('#bNwEye').setAttribute('aria-label', o ? 'Hide word' : 'Show word');
 };
+
 function paintAutoMic() {
   $('#bAutoMic').classList.toggle('on', autoMic);
   $('#bAutoMic').setAttribute('aria-pressed', String(autoMic));
 }
-$('#bAutoMic').onclick = () => { autoMic = !autoMic; L.setItem('auto_mic', autoMic ? '1' : '0'); paintAutoMic(); toast(autoMic ? 'Auto mic on' : 'Auto mic off'); };
+$('#bAutoMic').onclick = () => {
+  autoMic = !autoMic;
+  L.setItem('auto_mic', autoMic ? '1' : '0');
+  paintAutoMic();
+  toast(autoMic ? 'Auto mic on' : 'Auto mic off');
+};
 paintAutoMic();
 
 document.addEventListener('click', () => { getCtx(); }, true);
 document.addEventListener('click', () => { try { speechSynthesis.speak(new SpeechSynthesisUtterance('')); } catch (e) {} }, { once: true });
 
-/* ===== Boot ===== */
+/* =====================================================================
+   BOOT
+   ===================================================================== */
 async function boot() {
   showTab('home');
   updateUI();
+  renderSyncStatus();
+
   if (!cfg('su') || !cfg('sk')) {
-    toast('Add Supabase URL and key in Settings');
-    return openSettings();
+    // Offline mode: everything works from the built-in library.
+    sb = localClient();
+    try {
+      await loadProfile();
+      toast('Offline mode · using built-in sentence library');
+    } catch (e) {
+      toast('Could not start: ' + (e.message || e));
+    }
+    if (cfg('sheet_auto') === '1' && cfg('sheet_url')) {
+      const pending = savedWords.filter(x => !x.synced);
+      if (pending.length) syncWords(pending).catch(() => {});
+    }
+    return;
   }
+
   try {
     sb = supabase.createClient(cfg('su'), cfg('sk'));
     await loadProfile();
+    if (cfg('sheet_auto') === '1' && cfg('sheet_url')) {
+      const pending = savedWords.filter(x => !x.synced);
+      if (pending.length) syncWords(pending).catch(() => {});
+    }
   } catch (e) {
     toast('Supabase connection error: ' + (e.message || e));
   }
